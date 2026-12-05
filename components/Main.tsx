@@ -38,7 +38,20 @@ export default function Main() {
   const audioPlayer = useRef<HTMLAudioElement | null>(null);
   const hasScheduledPlay = useRef(false);
   const playTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Best clock-offset estimate (server time - local time) seen so far. The sample
+  // with the lowest round-trip time is the most accurate, so keep that one.
+  const bestClockSample = useRef<{ offset: number; rtt: number } | null>(null);
   const trackColors = useRef(getTrackColors()).current;
+
+  // Dev-only shortcut for testing screens without a full performance:
+  // /?preview=ready | playing | done
+  useEffect(() => {
+    if (process.env.NODE_ENV === "production") return;
+    const preview = new URLSearchParams(window.location.search).get("preview");
+    if (preview === "ready" || preview === "playing" || preview === "done") {
+      setPlayerStatus(preview);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -135,21 +148,29 @@ export default function Main() {
 
         if (!res.ok) return;
 
+        // Every poll is a clock sample; refine the offset while waiting for the cue.
+        const rtt = requestEnd - requestStart;
+        const offset = data.serverNow + rtt / 2 - requestEnd;
+        if (!bestClockSample.current || rtt <= bestClockSample.current.rtt) {
+          bestClockSample.current = { offset, rtt };
+        }
+
         if (data.message === "play" && data.playAt && !hasScheduledPlay.current) {
           hasScheduledPlay.current = true;
 
-          const rtt = requestEnd - requestStart;
-          const estimatedServerNowAtResponse = data.serverNow + rtt / 2;
-          const serverOffset = estimatedServerNowAtResponse - requestEnd;
-          const localPlayAt = data.playAt - serverOffset;
+          const localPlayAt = data.playAt - bestClockSample.current.offset;
           const delay = Math.max(0, localPlayAt - Date.now());
 
           playTimeout.current = setTimeout(async () => {
-            if (!audioPlayer.current) return;
-            audioPlayer.current.muted = false;
-            audioPlayer.current.currentTime = 0;
+            const audio = audioPlayer.current;
+            if (!audio) return;
+            audio.muted = false;
+            // If the cue arrived late (slow network) or the timer fired late
+            // (throttled tab), skip ahead so this phone still lines up with the rest.
+            const lateMs = Date.now() - localPlayAt;
+            audio.currentTime = lateMs > 30 ? lateMs / 1000 : 0;
             setPlayerStatus("playing");
-            await audioPlayer.current.play();
+            await audio.play();
           }, delay);
         }
       } catch (err) {
@@ -175,8 +196,14 @@ export default function Main() {
           preload="auto"
           src={playTrack === "idle" ? undefined : playTrack}
           title={playTrack}
-          onPlay={() => setPlayerStatus("playing")}
-          onEnded={() => setPlayerStatus("done")}
+          // The Start tap does a muted play/pause to unlock audio; those events
+          // must not move the UI. Only react once the MC's cue has fired.
+          onPlay={() => {
+            if (hasScheduledPlay.current) setPlayerStatus("playing");
+          }}
+          onEnded={() => {
+            if (hasScheduledPlay.current) setPlayerStatus("done");
+          }}
         >
           <p>
             Your browser does not support the <code>audio</code> element.

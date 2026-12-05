@@ -4,6 +4,7 @@ import { ClientRecord, OrchestraState } from "./types";
 const STATE_KEY = "mobile-orchestra:state";
 const CLIENT_PREFIX = "mobile-orchestra:client:";
 const CLIENT_IDS_KEY = "mobile-orchestra:client-ids";
+const JOIN_COUNTER_KEY = "mobile-orchestra:join-counter";
 const TRACK_COUNT = 6;
 
 type Store = {
@@ -37,8 +38,9 @@ function createRedisStore(): Store {
       const existing = await redis.get<ClientRecord>(`${CLIENT_PREFIX}${clientId}`);
       if (existing) return existing;
 
-      const state = await getState();
-      const track = nextTrackFromIndex(state.nextTrackIndex);
+      // INCR is atomic, so concurrent joins always get distinct, round-robin tracks.
+      const joinNumber = await redis.incr(JOIN_COUNTER_KEY);
+      const track = nextTrackFromIndex(joinNumber - 1);
       const client: ClientRecord = {
         clientId,
         track,
@@ -49,10 +51,6 @@ function createRedisStore(): Store {
 
       await redis.set(`${CLIENT_PREFIX}${clientId}`, client);
       await redis.sadd(CLIENT_IDS_KEY, clientId);
-      await redis.set(STATE_KEY, {
-        ...state,
-        nextTrackIndex: (state.nextTrackIndex + 1) % TRACK_COUNT,
-      });
 
       return client;
     },
@@ -82,7 +80,7 @@ function createRedisStore(): Store {
     async reset() {
       const ids = await redis.smembers<string[]>(CLIENT_IDS_KEY);
       if (ids.length) await redis.del(...ids.map((id) => `${CLIENT_PREFIX}${id}`));
-      await redis.del(CLIENT_IDS_KEY);
+      await redis.del(CLIENT_IDS_KEY, JOIN_COUNTER_KEY);
       await redis.set(STATE_KEY, defaultState);
     },
   };

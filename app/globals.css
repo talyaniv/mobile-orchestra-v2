@@ -5,6 +5,20 @@ body {
   background: #000;
 }
 
+/* Ported from the original app's src/index.css (system font stack). */
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", "Oxygen",
+    "Ubuntu", "Cantarell", "Fira Sans", "Droid Sans", "Helvetica Neue",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code {
+  font-family: source-code-pro, Menlo, Monaco, Consolas, "Courier New",
+    monospace;
+}
+
 .App {
   text-align: center;
 }
@@ -140,4 +154,16 @@ ul.social img {
   color: #000;
   background: #fff;
   min-height: 100vh;
+}
+
+a.share-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.share-caption {
+  padding: 0 12px 8px;
+  font-size: 0.8em;
+  font-weight: bold;
 }

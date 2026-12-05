@@ -50,6 +50,12 @@ http://YOUR_COMPUTER_IP:3000/mbo/start
 
 The `dev` script uses `next dev -H 0.0.0.0` so other devices on the LAN can connect.
 
+To preview a screen without running a full performance (dev only), add `?preview=ready`, `?preview=playing` or `?preview=done`:
+
+```txt
+http://YOUR_COMPUTER_IP:3000/?preview=done
+```
+
 ## Important: audio files
 
 You may replace the original audio files with your ones:

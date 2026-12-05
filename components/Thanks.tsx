@@ -1,16 +1,25 @@
+const SHARE_URL = "https://linktr.ee/pantambeat";
+
 export default function Thanks({ show }: { show: boolean }) {
   if (!show) return null;
 
   return (
-    <div className="thanks">
-      <div>תודה רבה!</div>
-      <div>Thanks!</div>
-      <div>⬇</div>
+    <div>
+      <div className="thanks">
+        <div dir="rtl">תודה רבה!</div>
+        <div>Thanks!</div>
+        <div>⬇</div>
+      </div>
       <ul className="social">
-        <li><a href="https://www.youtube.com/" aria-label="YouTube">▶</a></li>
-        <li><a href="https://www.facebook.com/" aria-label="Facebook">f</a></li>
-        <li><a href="https://www.instagram.com/" aria-label="Instagram">◎</a></li>
-        <li><a href="https://soundcloud.com/" aria-label="SoundCloud">☁</a></li>
+        <li>
+          <a className="share-link" href={SHARE_URL} target="_blank" rel="noreferrer">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/social/share.svg" alt="" />
+            <div className="share-caption">
+              <span dir="rtl">שתפו</span> / share
+            </div>
+          </a>
+        </li>
       </ul>
     </div>
   );

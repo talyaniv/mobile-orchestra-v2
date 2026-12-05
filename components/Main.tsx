@@ -6,7 +6,8 @@ import Grid from "./Grid";
 import Playing from "./Playing";
 import Thanks from "./Thanks";
 
-type PlayerStatus = "idle" | "ready" | "playing" | "done";
+// "blocked": the cue fired but the browser refused to start audio; a tap resumes it.
+type PlayerStatus = "idle" | "ready" | "playing" | "blocked" | "done";
 type JoinResponse = { clientId: string; track: number; serverNow: number };
 type StateResponse = {
   clientId: string;
@@ -33,11 +34,15 @@ export default function Main() {
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>("idle");
   const [playTrack, setPlayTrack] = useState("idle");
   const [clientId, setClientId] = useState<string | null>(null);
+  // Bumping this re-runs the join effect (used when the server forgot this client).
+  const [joinKey, setJoinKey] = useState(0);
   const [bgColor, setBgColor] = useState("#000");
   const [debugError, setDebugError] = useState("");
   const audioPlayer = useRef<HTMLAudioElement | null>(null);
   const hasScheduledPlay = useRef(false);
   const playTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Local-clock time the performance started, so late starts can seek to match.
+  const localPlayAt = useRef<number | null>(null);
   // Best clock-offset estimate (server time - local time) seen so far. The sample
   // with the lowest round-trip time is the most accurate, so keep that one.
   const bestClockSample = useRef<{ offset: number; rtt: number } | null>(null);
@@ -63,29 +68,54 @@ export default function Main() {
     if (!keepAwake || !("wakeLock" in navigator)) return;
 
     let sentinel: WakeLockSentinel | null = null;
+    let requesting = false;
     let disposed = false;
+    // Re-acquire after a release while visible, but with a delay and a cap so a
+    // browser that keeps revoking the lock (power saver) can't cause a tight loop.
+    const MAX_RELEASE_RETRIES = 3;
+    let releaseRetries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     async function acquire() {
-      // The browser drops the lock whenever the page is hidden; re-request on return.
-      if (document.visibilityState !== "visible" || (sentinel && !sentinel.released)) return;
+      // The browser drops the lock whenever the page is hidden (and may drop it
+      // while visible, e.g. in power-saver mode); re-request in both cases.
+      // `requesting` stops overlapping calls from each taking a lock and leaking one.
+      if (disposed || requesting || document.visibilityState !== "visible") return;
+      if (sentinel && !sentinel.released) return;
+
+      requesting = true;
       try {
         const lock = await navigator.wakeLock.request("screen");
         if (disposed) {
           lock.release().catch(() => {});
-        } else {
-          sentinel = lock;
+          return;
         }
+        sentinel = lock;
+        lock.addEventListener("release", () => {
+          if (disposed || document.visibilityState !== "visible") return;
+          if (releaseRetries >= MAX_RELEASE_RETRIES) return;
+          releaseRetries++;
+          retryTimer = setTimeout(acquire, 1000);
+        });
       } catch (err) {
         console.warn("Screen wake lock unavailable", err);
+      } finally {
+        requesting = false;
       }
     }
 
+    function onVisibilityChange() {
+      releaseRetries = 0;
+      acquire();
+    }
+
     acquire();
-    document.addEventListener("visibilitychange", acquire);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       disposed = true;
-      document.removeEventListener("visibilitychange", acquire);
+      if (retryTimer) clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       sentinel?.release().catch(() => {});
     };
   }, [keepAwake]);
@@ -118,7 +148,41 @@ export default function Main() {
       cancelled = true;
       if (playTimeout.current) clearTimeout(playTimeout.current);
     };
-  }, [trackColors]);
+  }, [trackColors, joinKey]);
+
+  // Start (or resume) the performance audio at the position matching the shared
+  // start time. Called by the cue timer, and from a tap when playback was blocked.
+  async function startPlayback() {
+    const audio = audioPlayer.current;
+    if (!audio || localPlayAt.current === null) return;
+
+    audio.muted = false;
+    // If the cue arrived late (slow network), the timer fired late (throttled tab)
+    // or the user had to tap to resume, skip ahead so this phone lines up.
+    const lateSec = (Date.now() - localPlayAt.current) / 1000;
+    if (Number.isFinite(audio.duration) && lateSec >= audio.duration) {
+      setPlayerStatus("done");
+      return;
+    }
+    audio.currentTime = lateSec > 0.03 ? lateSec : 0;
+    setPlayerStatus("playing");
+
+    try {
+      await audio.play();
+      setDebugError("");
+    } catch (err) {
+      console.error(err);
+      // Don't sit in "playing" (stuck UI + wake lock). A tap gives the browser
+      // the user gesture it wants; startPlayback then rejoins at the right spot.
+      setPlayerStatus("blocked");
+      const name = err instanceof DOMException ? err.name : "";
+      setDebugError(
+        name === "NotAllowedError"
+          ? "The browser blocked playback. Tap to join the music."
+          : "Audio could not be played on this device."
+      );
+    }
+  }
 
   async function play() {
     if (!audioPlayer.current || !clientId || playTrack === "idle") {
@@ -147,13 +211,23 @@ export default function Main() {
         audioPlayer.current.muted = false;
       }, 80);
 
-      await fetch("/api/ready", {
+      const res = await fetch("/api/ready", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ clientId }),
       });
+      if (res.status === 404) {
+        // Stale client ID (session reset): get a fresh one before retrying.
+        setClientId(null);
+        setJoinKey((k) => k + 1);
+        throw new Error("The session was reset. Tap Start to rejoin.");
+      }
+      if (!res.ok) throw new Error("Could not register with the orchestra. Please tap Start again.");
     } catch (err) {
       console.error(err);
+      // Never leave the phone waiting in "ready" for a cue that cannot arrive
+      // (it would also hold the screen wake lock indefinitely).
+      setPlayerStatus("idle");
 
       const audioErrorCode = audioPlayer.current?.error?.code;
       if (audioErrorCode) {
@@ -182,7 +256,20 @@ export default function Main() {
         });
         const requestEnd = Date.now();
         const data = (await res.json()) as StateResponse;
+        // The effect may have been cleaned up (or another poll acted) while awaiting.
+        if (cancelled || hasScheduledPlay.current) return;
 
+        if (res.status === 404) {
+          // The server no longer knows this client (MC reset, or a dev-server
+          // restart wiped in-memory state). No cue will ever come: join again
+          // with a fresh client ID and ask the user to tap Start.
+          cancelled = true;
+          setClientId(null);
+          setPlayerStatus("idle");
+          setJoinKey((k) => k + 1);
+          setDebugError("The session was reset. Tap Start to rejoin.");
+          return;
+        }
         if (!res.ok) return;
 
         // Every poll is a clock sample; refine the offset while waiting for the cue.
@@ -195,20 +282,9 @@ export default function Main() {
         if (data.message === "play" && data.playAt && !hasScheduledPlay.current) {
           hasScheduledPlay.current = true;
 
-          const localPlayAt = data.playAt - bestClockSample.current.offset;
-          const delay = Math.max(0, localPlayAt - Date.now());
-
-          playTimeout.current = setTimeout(async () => {
-            const audio = audioPlayer.current;
-            if (!audio) return;
-            audio.muted = false;
-            // If the cue arrived late (slow network) or the timer fired late
-            // (throttled tab), skip ahead so this phone still lines up with the rest.
-            const lateMs = Date.now() - localPlayAt;
-            audio.currentTime = lateMs > 30 ? lateMs / 1000 : 0;
-            setPlayerStatus("playing");
-            await audio.play();
-          }, delay);
+          localPlayAt.current = data.playAt - bestClockSample.current.offset;
+          const delay = Math.max(0, localPlayAt.current - Date.now());
+          playTimeout.current = setTimeout(startPlayback, delay);
         }
       } catch (err) {
         console.error(err);
@@ -248,6 +324,7 @@ export default function Main() {
         </audio>
 
         <Start show={playerStatus === "idle"} callback={play} />
+        <Start show={playerStatus === "blocked"} callback={startPlayback} />
         <Grid show={playerStatus === "ready"} />
         <Playing show={playerStatus === "playing"} />
         <Thanks show={playerStatus === "done"} />

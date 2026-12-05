@@ -5,6 +5,15 @@ import Start from "./Start";
 import Grid from "./Grid";
 import Playing from "./Playing";
 import Thanks from "./Thanks";
+import {
+  betterClockSample,
+  clockSample,
+  isUnknownClient,
+  lateSeconds,
+  parseTrackColors,
+  withTimeout,
+  type ClockSample,
+} from "@/lib/client";
 
 // "connecting": Start tapped; unlocking audio and registering (shows the grid).
 // "ready":      registered, polling for the MC's cue (shows the grid).
@@ -21,7 +30,6 @@ type StateResponse = {
 };
 
 const POLL_MS = Number(process.env.NEXT_PUBLIC_POLL_MS ?? 500);
-const FALLBACK_COLORS = ["#FF1744", "#D500F9", "#3D5AFE", "#00B0FF", "#00C853", "#FFD600"];
 // Seek corrections smaller than this aren't worth an audible jump.
 const SYNC_TOLERANCE_SEC = 0.05;
 // Give up on the Start tap's steps after this long so a stalled audio buffer or
@@ -34,22 +42,6 @@ const PLAY_TIMEOUT_MS = 10_000;
 // Used when a "blocked" phone's track length is unknown (audio never loaded):
 // after this long the performance is surely over, so release the screen.
 const FALLBACK_TRACK_MS = 15 * 60_000;
-
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
-}
 
 // One join per page load. React StrictMode (dev) runs effects twice; sharing the
 // in-flight request stops that from registering two clients / using two tracks.
@@ -67,27 +59,6 @@ function joinOnce(): Promise<JoinResponse> {
     if (pendingJoin === request) pendingJoin = null;
   });
   return request;
-}
-
-// True only when the server explicitly says it doesn't know this client (MC
-// reset / restart). Other 404s (proxy, deploy rollover) are treated as transient.
-async function isUnknownClient(res: Response): Promise<boolean> {
-  if (res.status !== 404) return false;
-  try {
-    const body = await res.clone().json();
-    return body?.error === "Unknown clientId";
-  } catch {
-    return false;
-  }
-}
-
-function getTrackColors() {
-  try {
-    const parsed = JSON.parse(process.env.NEXT_PUBLIC_TRACK_COLORS ?? "[]");
-    return Array.isArray(parsed) && parsed.length ? parsed : FALLBACK_COLORS;
-  } catch {
-    return FALLBACK_COLORS;
-  }
 }
 
 // The server no longer knows this client ID (MC reset, or a dev-server restart
@@ -151,8 +122,8 @@ export default function Main() {
   const localPlayAt = useRef<number | null>(null);
   // Best clock-offset estimate (server time - local time) seen so far. The sample
   // with the lowest round-trip time is the most accurate, so keep that one.
-  const bestClockSample = useRef<{ offset: number; rtt: number } | null>(null);
-  const trackColors = useRef(getTrackColors()).current;
+  const bestClockSample = useRef<ClockSample | null>(null);
+  const trackColors = useRef(parseTrackColors(process.env.NEXT_PUBLIC_TRACK_COLORS)).current;
 
   // Dev-only shortcut for testing screens without a full performance:
   // /?preview=ready | playing | done
@@ -347,7 +318,7 @@ export default function Main() {
   }
 
   async function startPlaybackInner(audio: HTMLAudioElement, playAt: number) {
-    const lateSec = () => Math.max(0, (Date.now() - playAt) / 1000);
+    const lateSec = () => lateSeconds(playAt, Date.now());
 
     // The Start tap's delayed pause must not hit the real performance.
     cancelUnlockPause();
@@ -512,11 +483,10 @@ export default function Main() {
         if (cancelled || hasScheduledPlay.current) return;
 
         // Every poll is a clock sample; refine the offset while waiting for the cue.
-        const rtt = requestEnd - requestStart;
-        const offset = data.serverNow + rtt / 2 - requestEnd;
-        if (!bestClockSample.current || rtt <= bestClockSample.current.rtt) {
-          bestClockSample.current = { offset, rtt };
-        }
+        bestClockSample.current = betterClockSample(
+          bestClockSample.current,
+          clockSample(requestStart, requestEnd, data.serverNow)
+        );
 
         if (data.message === "play" && data.playAt) {
           hasScheduledPlay.current = true;
@@ -561,7 +531,7 @@ export default function Main() {
             const audio = audioPlayer.current;
             if (!audio || !hasScheduledPlay.current || starting.current) return;
             if (localPlayAt.current !== null) {
-              const lateSec = Math.max(0, (Date.now() - localPlayAt.current) / 1000);
+              const lateSec = lateSeconds(localPlayAt.current, Date.now());
               if (Number.isFinite(audio.duration) && lateSec >= audio.duration) {
                 // Played (e.g. from the lock screen) after the piece ended.
                 finishPerformance(audio);

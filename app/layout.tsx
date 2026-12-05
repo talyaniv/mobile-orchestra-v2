@@ -8,7 +8,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    // Browser extensions inject attributes into <html> before React loads
+    // (e.g. __gcrremoteframetoken); don't report those as hydration errors.
+    // Only applies to this element's own attributes, not its children.
+    <html lang="en" suppressHydrationWarning>
       <body>{children}</body>
     </html>
   );

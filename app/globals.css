@@ -167,3 +167,20 @@ a.share-link {
   font-size: 0.8em;
   font-weight: bold;
 }
+
+/* /qr: large, centered QR code for projecting from a desktop browser. */
+.qr-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+}
+
+.qr-code svg {
+  display: block;
+  height: 80vh;
+  width: 80vh;
+  max-width: 95vw;
+  max-height: 95vw;
+}

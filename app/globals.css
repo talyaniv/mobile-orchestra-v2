@@ -31,6 +31,9 @@ button.start-button {
   background-color: transparent;
   padding: 10px;
   color: #fff;
+  cursor: pointer;
+  /* No double-tap-to-zoom delay on mobile. */
+  touch-action: manipulation;
 }
 
 .thanks {
@@ -62,6 +65,8 @@ ul.social img {
 
 .App-header {
   min-height: 100vh;
+  /* Dynamic viewport height: excludes mobile browser toolbars where supported. */
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;

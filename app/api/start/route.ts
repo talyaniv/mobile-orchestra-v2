@@ -20,7 +20,8 @@ async function parseBody(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const body = await parseBody(req);
 
-  if (body.pass !== ORCHESTRA_PASS) {
+  // `?.`: a JSON body of `null` must be a 401, not a crash.
+  if (body?.pass !== ORCHESTRA_PASS) {
     return NextResponse.json({ error: "Invalid password" }, { status: 401 });
   }
 

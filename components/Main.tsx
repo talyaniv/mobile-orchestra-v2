@@ -53,6 +53,43 @@ export default function Main() {
     }
   }, []);
 
+  // Keep the screen awake from the Start tap until the track ends. If the phone
+  // sleeps while waiting for the cue, the browser throttles polling and timers
+  // and this phone starts late or not at all.
+  // Wake Lock needs HTTPS (or localhost), so it is a no-op over http://LAN-IP.
+  const keepAwake = playerStatus === "ready" || playerStatus === "playing";
+
+  useEffect(() => {
+    if (!keepAwake || !("wakeLock" in navigator)) return;
+
+    let sentinel: WakeLockSentinel | null = null;
+    let disposed = false;
+
+    async function acquire() {
+      // The browser drops the lock whenever the page is hidden; re-request on return.
+      if (document.visibilityState !== "visible" || (sentinel && !sentinel.released)) return;
+      try {
+        const lock = await navigator.wakeLock.request("screen");
+        if (disposed) {
+          lock.release().catch(() => {});
+        } else {
+          sentinel = lock;
+        }
+      } catch (err) {
+        console.warn("Screen wake lock unavailable", err);
+      }
+    }
+
+    acquire();
+    document.addEventListener("visibilitychange", acquire);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", acquire);
+      sentinel?.release().catch(() => {});
+    };
+  }, [keepAwake]);
+
   useEffect(() => {
     let cancelled = false;
 
